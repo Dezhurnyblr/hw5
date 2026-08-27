@@ -44,6 +44,7 @@ class RegressorBench:
         self.models: dict[str, Any] = {}
         self.fitted: dict[str, Any] = {}
         self.fold_r2: dict[str, np.ndarray] = {}
+        self.fold_r2_train: dict[str, np.ndarray] = {}
         self.fold_rmse: dict[str, np.ndarray] = {}
         self.best_params: dict[str, Any] | None = None
         self.tune_source: str | None = None
@@ -112,7 +113,7 @@ class RegressorBench:
         x: pd.DataFrame,
         y: pd.Series,
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-        """CV на подвыборке — полный 285k × 5 фолдов × GBR слишком долгий."""
+        """KFold(5): R²/RMSE на val + R² на train (для метрики переобучения)."""
         if len(y) > CV_SAMPLE:
             x, _, y, _ = train_test_split(
                 x,
@@ -127,12 +128,15 @@ class RegressorBench:
             random_state=self.random_state,
         )
         self.fold_r2 = {}
+        self.fold_r2_train = {}
         self.fold_rmse = {}
+        print(f"[CV] KFold({N_SPLITS}), shuffle=True, метрика выбора = R²")
         for name, template in self.models.items():
             r2_scores: list[float] = []
+            r2_train_scores: list[float] = []
             rmse_scores: list[float] = []
             print(f"[CV] {name} ...")
-            for train_idx, val_idx in kf.split(x):
+            for fold_i, (train_idx, val_idx) in enumerate(kf.split(x), start=1):
                 model = clone(template)
                 x_tr = x.iloc[train_idx]
                 y_tr = y.iloc[train_idx]
@@ -150,17 +154,31 @@ class RegressorBench:
                     )
                 else:
                     model.fit(x_tr, y_tr)
-                pred = model.predict(x_va)
-                r2_scores.append(float(r2_score(y_va, pred)))
+                pred_tr = model.predict(x_tr)
+                pred_va = model.predict(x_va)
+                r2_tr = float(r2_score(y_tr, pred_tr))
+                r2_va = float(r2_score(y_va, pred_va))
+                r2_train_scores.append(r2_tr)
+                r2_scores.append(r2_va)
                 rmse_scores.append(
-                    float(np.sqrt(mean_squared_error(y_va, pred)))
+                    float(np.sqrt(mean_squared_error(y_va, pred_va)))
+                )
+                print(
+                    f"     fold {fold_i}/{N_SPLITS}: "
+                    f"R² train={r2_tr:.4f}, val={r2_va:.4f}, "
+                    f"gap={r2_tr - r2_va:.4f}"
                 )
             self.fold_r2[name] = np.asarray(r2_scores)
+            self.fold_r2_train[name] = np.asarray(r2_train_scores)
             self.fold_rmse[name] = np.asarray(rmse_scores)
+            gap_mean = float(
+                self.fold_r2_train[name].mean() - self.fold_r2[name].mean()
+            )
             print(
-                f"     R²={self.fold_r2[name].mean():.4f} "
+                f"     mean R² val={self.fold_r2[name].mean():.4f} "
                 f"± {self.fold_r2[name].std():.4f}, "
-                f"RMSE={self.fold_rmse[name].mean():.2f}"
+                f"RMSE={self.fold_rmse[name].mean():.2f}, "
+                f"gap train-val={gap_mean:.4f}"
             )
         return self.fold_r2, self.fold_rmse
 

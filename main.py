@@ -158,12 +158,25 @@ def main() -> None:
 
     section("3. Сравнение через KFold(5)")
     print("Test пока не трогаю. Выбираю по R².")
+    print("На каждом фолде снимаю R² train и R² val — метрика переобучения.")
     fold_r2, fold_rmse = bench.cross_validate(split.x_cv, split.y_cv)
-    cv_table = evaluator.cv_table(fold_r2, fold_rmse)
+    cv_table = evaluator.cv_table(
+        fold_r2,
+        fold_rmse,
+        fold_r2_train=bench.fold_r2_train,
+    )
     viz.plot_cv_r2(cv_table)
+
+    section("3b. KFold: проверка на переобучение")
+    cv_overfit = evaluator.cv_overfit_report(bench.fold_r2_train, fold_r2)
 
     section("4. Paired t-test и выбор модели")
     best_name = evaluator.pick_best(fold_r2)
+    evaluator.print_overfit_check(
+        best_name,
+        float(bench.fold_r2_train[best_name].mean()),
+        float(fold_r2[best_name].mean()),
+    )
 
     section("5. Learning curves (переобучение)")
     curves = collect_learning_curves(bench, split.x_cv, split.y_cv)
@@ -199,6 +212,7 @@ def main() -> None:
         p_train=train_pred,
         y_val=split.y_val,
         p_val=val_pred,
+        model_name=best_name,
     )
     viz.plot_overfit_gap(overfit_val, filename="overfit_gap_val.png")
 
@@ -271,6 +285,7 @@ def main() -> None:
         p_val=bench.predict(best_name, split.x_val),
         y_test=split.y_test,
         p_test=pred_by_model[best_name],
+        model_name=best_name,
     )
     viz.plot_overfit_gap(overfit_full)
 
@@ -306,6 +321,15 @@ def main() -> None:
     print("Выбирал по R² (5 фолдов). Если t-test незначим — брал проще.")
     print(f"Параметры крутил через Optuna и Hyperopt, взял {bench.tune_source}.")
     print(f"Параметры: {bench.best_params}")
+    best_cv_gap = float(
+        bench.fold_r2_train[best_name].mean() - fold_r2[best_name].mean()
+    )
+    print(
+        f"KFold overfit ({best_name}): "
+        f"R² train={bench.fold_r2_train[best_name].mean():.3f}, "
+        f"val={fold_r2[best_name].mean():.3f}, "
+        f"разрыв={best_cv_gap:.3f}"
+    )
     print(
         f"R²(test)={best_row['r2_test']:.4f}, "
         f"RMSE={best_row['rmse']:.4f}, "

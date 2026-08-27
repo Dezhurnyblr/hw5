@@ -25,6 +25,22 @@ COMPLEXITY = {
 }
 
 
+def diagnose_overfitting(
+    train_r2: float,
+    val_r2: float,
+    *,
+    light: float = 0.03,
+    strong: float = 0.08,
+) -> str:
+    """Диагноз по разрыву R²(train) − R²(val)."""
+    gap = float(train_r2) - float(val_r2)
+    if gap < light:
+        return "Нет заметного переобучения"
+    if gap < strong:
+        return "Лёгкое переобучение"
+    return "Переобучение"
+
+
 class ModelEvaluator:
     """Главная метрика выбора — R². Ещё RMSE, MAE, MSE, MAPE, MSLE."""
 
@@ -77,21 +93,75 @@ class ModelEvaluator:
         self,
         fold_r2: dict[str, np.ndarray],
         fold_rmse: dict[str, np.ndarray],
+        fold_r2_train: dict[str, np.ndarray] | None = None,
     ) -> pd.DataFrame:
         rows = []
         for name, r2_scores in fold_r2.items():
             rmse_scores = fold_rmse[name]
+            row: dict[str, Any] = {
+                "model": name,
+                "r2_mean": round(float(r2_scores.mean()), 4),
+                "r2_std": round(float(r2_scores.std()), 4),
+                "rmse_mean": round(float(rmse_scores.mean()), 4),
+                "rmse_std": round(float(rmse_scores.std()), 4),
+            }
+            if fold_r2_train is not None and name in fold_r2_train:
+                train_mean = float(fold_r2_train[name].mean())
+                val_mean = float(r2_scores.mean())
+                row["r2_train_mean"] = round(train_mean, 4)
+                row["gap"] = round(train_mean - val_mean, 4)
+            rows.append(row)
+        table = pd.DataFrame(rows).sort_values("r2_mean", ascending=False)
+        print("\nCV KFold(5), метрика выбора = R²:")
+        print(table.to_string(index=False))
+        return table
+
+    def print_overfit_check(
+        self,
+        model_name: str,
+        train_r2: float,
+        val_r2: float,
+        *,
+        light: float = 0.03,
+        strong: float = 0.08,
+    ) -> str:
+        """Печать как в финальном отчёте: train / val / разрыв / диагноз."""
+        gap = float(train_r2) - float(val_r2)
+        verdict = diagnose_overfitting(
+            train_r2, val_r2, light=light, strong=strong
+        )
+        print(f"\nПРОВЕРКА НА ПЕРЕОБУЧЕНИЕ ({model_name})")
+        print(f"R² train: {train_r2:.3f}")
+        print(f"R² val:   {val_r2:.3f}")
+        print(f"разрыв:   {gap:.3f}")
+        print(f"→ {verdict}")
+        return verdict
+
+    def cv_overfit_report(
+        self,
+        fold_r2_train: dict[str, np.ndarray],
+        fold_r2_val: dict[str, np.ndarray],
+    ) -> pd.DataFrame:
+        """Сводка переобучения по KFold: mean train / val R² и gap."""
+        rows = []
+        print("\nKFold: метрика переобучения (R² train vs val по фолдам)")
+        for name in fold_r2_val:
+            train_mean = float(fold_r2_train[name].mean())
+            val_mean = float(fold_r2_val[name].mean())
+            gap = train_mean - val_mean
+            verdict = diagnose_overfitting(train_mean, val_mean)
             rows.append(
                 {
                     "model": name,
-                    "r2_mean": round(float(r2_scores.mean()), 4),
-                    "r2_std": round(float(r2_scores.std()), 4),
-                    "rmse_mean": round(float(rmse_scores.mean()), 4),
-                    "rmse_std": round(float(rmse_scores.std()), 4),
+                    "r2_train": round(train_mean, 4),
+                    "r2_val": round(val_mean, 4),
+                    "gap": round(gap, 4),
+                    "verdict": verdict,
                 }
             )
-        table = pd.DataFrame(rows).sort_values("r2_mean", ascending=False)
-        print("\nCV KFold(5), метрика выбора = R²:")
+            self.print_overfit_check(name, train_mean, val_mean)
+        table = pd.DataFrame(rows).sort_values("r2_val", ascending=False)
+        print("\nСводка KFold overfit:")
         print(table.to_string(index=False))
         return table
 
@@ -136,6 +206,7 @@ class ModelEvaluator:
         p_val: Any,
         y_test: Any | None = None,
         p_test: Any | None = None,
+        model_name: str = "model",
         gap_limit: float = 0.08,
     ) -> pd.DataFrame:
         parts: list[tuple[str, Any, Any]] = [
@@ -159,18 +230,18 @@ class ModelEvaluator:
                 }
             )
         table = pd.DataFrame(rows)
-        gap = float(
-            metrics_by_split["train"]["r2"] - metrics_by_split["val"]["r2"]
-        )
+        train_r2 = float(metrics_by_split["train"]["r2"])
+        val_r2 = float(metrics_by_split["val"]["r2"])
+        gap = train_r2 - val_r2
         print("\n[Overfit] train / val / test:")
         print(table.to_string(index=False))
-        print(f"[Overfit] gap R²(train-val)={gap:.4f}")
+        self.print_overfit_check(model_name, train_r2, val_r2)
         if gap >= gap_limit:
             print(
-                f"[Overfit] Похоже на переобучение: gap ≥ {gap_limit}."
+                f"[Overfit] Порог сильного: gap ≥ {gap_limit}."
             )
         else:
-            print(f"[Overfit] Gap < {gap_limit}, на валидации держится.")
+            print(f"[Overfit] Gap < {gap_limit} (сильного переобучения нет).")
         if "test" in metrics_by_split:
             val_test = abs(
                 metrics_by_split["val"]["r2"]

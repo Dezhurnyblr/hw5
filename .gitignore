@@ -7,3 +7,10 @@ data/*.csv
 run_log.txt
 DS_9.pptx
 hw5.docx
+
+# IDE — не заливать
+.cursor/
+.vscode/
+*.code-workspace
+.idea/
+.claude/
