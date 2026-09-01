@@ -30,19 +30,28 @@ Linux/mac: `source .venv/bin/activate`
 
 ## Что за данные
 
-Транзакций около 285 тысяч. Цель — непрерывная величина `Amount` (mean ≈ 88, std ≈ 250, max ≈ 25k). Признаки: `Time`, `V1`–`V28`, `Class`.
+Транзакций около 285 тысяч. Цель — непрерывная величина `Amount` (mean ≈ 88, std ≈ 250, max ≈ 25k, сильный правый хвост).
+
+**Признаки:** `Time`, `V1`–`V28` — **без `Class`** (это метка мошенничества, утечка при предсказании суммы).
 
 Смотрел в первую очередь на **R²**, ещё RMSE, MAE, MSE, MAPE, MSLE.
 
 Разбил 60/20/20 (train / val / test). Тест до самого конца не трогал — ни сравнение моделей, ни подбор параметров.
 
+## Препроцессинг (исправления по замечаниям)
+
+1. **Утечка:** убрал `Class` из признаков — с Amount сильно связан, давал R² ≈ 0.96.
+2. **Хвост Amount:** обучаю на `log1p(Amount)`, метрики считаю на исходном масштабе (`expm1` при predict).
+3. **Масштабирование:** `StandardScaler` на все признаки (Time + V1..V28), fit только на train-фолде / train-сплите — без утечки в CV.
+4. **Тюнинг:** Optuna 50 / Hyperopt 40 trials, KFold 5 фолдов при подборе.
+
 ## Что делал
 
-Сравнивал модели через KFold(5). Потом paired t-test по фолдам. LightGBM и RandomForest были рядом по mean, но t-test дал p=0.0009 — разница значимая, взял **LightGBM**.
+Сравнивал модели через KFold(5). Потом paired t-test по фолдам. LightGBM и XGBoost близко (p=0.14) — взял **LightGBM** как проще.
 
-GridSearch не использовал. Там обычно 2–3 значения на параметр — это края сетки, а что внутри непонятно. Крутил **Optuna** и **Hyperopt** по нормальным диапазонам. У бустингов subsample, colsample_bytree, reg_alpha, reg_lambda, num_leaves / gamma — без них подбор бессмысленный. У лесов ещё max_leaf_nodes, min_impurity_decrease, bootstrap.
+GridSearch не использовал. Крутил **Optuna** и **Hyperopt** по нормальным диапазонам.
 
-Переобучение смотрел нормально, не только train/test: learning curves, validation curve, таблица train/val/test. У LightGBM/XGBoost early stopping на validation.
+Переобучение смотрел: learning curves, validation curve, таблица train/val/test. У LightGBM/XGBoost early stopping на validation.
 
 ### Какие регрессоры брал (из списка ДЗ)
 
@@ -52,8 +61,6 @@ GridSearch не использовал. Там обычно 2–3 значени
 - ExtraTrees — ExtraTreesRegressor
 - RandomForest — RandomForestRegressor
 
-Линейные (Lasso/Ridge) и KNN не брал: на 285k с PCA-признаками деревья/бустинги уместнее, а линейное обычно слабее на таких зависимостях. CatBoost и AdaBoost тоже лишние — два бустинга уже есть.
-
 ## Что получилось
 
 Запускал `python main.py`.
@@ -62,39 +69,37 @@ GridSearch не использовал. Там обычно 2–3 значени
 
 | model | R² mean | R² std | RMSE mean |
 |---|---|---|---|
-| LightGBM | 0.8341 | 0.1668 | 112.86 |
-| RandomForest | 0.8223 | 0.1642 | 117.42 |
-| GradientBoosting | 0.8157 | 0.1614 | 119.42 |
-| ExtraTrees | 0.8063 | 0.1689 | 123.43 |
-| XGBoost | 0.7527 | 0.1462 | 137.33 |
+| LightGBM | 0.7725 | 0.1889 | 132.81 |
+| XGBoost | 0.7377 | 0.1620 | 142.35 |
+| RandomForest | 0.6997 | 0.1829 | 153.44 |
+| ExtraTrees | 0.5693 | 0.1471 | 182.59 |
+| GradientBoosting | 0.5345 | 0.1822 | 187.86 |
 
-t-test LightGBM vs RandomForest: p=0.0009. Разница значимая, взял LightGBM.
+t-test LightGBM vs XGBoost: p=0.14. Разница незначимая, взял LightGBM.
 
-Параметры крутил Optuna и Hyperopt. На валидации лучше Optuna (R² 0.958 против 0.954). Взял его:
+Параметры крутил Optuna и Hyperopt. На валидации победил Optuna (R² 0.814):
 
-- n_estimators=359
-- learning_rate≈0.158
-- num_leaves=23
-- max_depth=4
-- min_child_samples=8
-- subsample≈0.66
-- colsample_bytree≈0.69
-- reg_alpha≈2.8e-6
-- reg_lambda≈0.287
+- n_estimators=356
+- learning_rate≈0.21
+- num_leaves=98
+- max_depth=10
+- min_child_samples=19
+- subsample≈0.58
+- colsample_bytree≈0.92
 
 **Тест (смотрел один раз):**
 
-| model | R² test | RMSE | MAE | MSE | MSLE |
-|---|---|---|---|---|---|
-| ExtraTrees | 0.9651 | 42.94 | 19.73 | 1843.54 | 0.9226 |
-| RandomForest | 0.9649 | 43.07 | 16.05 | 1854.92 | 0.7962 |
-| **LightGBM** | **0.9598** | **46.07** | **16.45** | **2122.77** | **0.7955** |
-| XGBoost | 0.9519 | 50.43 | 22.50 | 2543.40 | 1.1526 |
-| GradientBoosting | 0.9035 | 71.39 | 35.16 | 5096.78 | 1.7534 |
+| model | R² test | RMSE | MAE | MSLE |
+|---|---|---|---|---|
+| RandomForest | 0.9098 | 69.03 | 19.84 | 0.4727 |
+| **LightGBM** | **0.8642** | **84.70** | **24.86** | **0.5123** |
+| ExtraTrees | 0.8389 | 92.26 | 30.79 | 0.5770 |
+| XGBoost | 0.8175 | 98.21 | 32.74 | 0.6842 |
+| GradientBoosting | 0.6387 | 138.18 | 43.36 | 0.9322 |
 
-Итого LightGBM: R² **0.960**, RMSE **46.1**, MAE **16.4**. На тесте ExtraTrees/RandomForest чуть выше по R², но модель выбирал по CV до теста — так и надо, иначе подгонка под test.
+Итого LightGBM (выбран по CV): R² **0.864**, RMSE **84.7**, MAE **24.9**. На тесте RandomForest чуть выше по R², но модель выбирал по CV до теста.
 
-Переобучение: на train R² 0.989, на val 0.958, на test 0.960. Gap train–val небольшой (≈0.03). Val и test почти совпали (|Δ|=0.0015) — на тесте не подгонялся. У ExtraTrees на learning curve gap больше (≈0.25) — леса сильнее запоминают train.
+Переобучение LightGBM: train R² 0.817, val 0.814, test 0.864. Gap train–val ≈ 0.003 — нормально. Без Class метрики реалистичнее, чем прежние 0.96.
 
 ## Файлы
 

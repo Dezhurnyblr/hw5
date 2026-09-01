@@ -6,12 +6,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from lightgbm import (
-    LGBMRegressor,
-    early_stopping,
-    log_evaluation,
-    record_evaluation,
-)
+from lightgbm import LGBMRegressor
 from sklearn.base import clone
 from sklearn.ensemble import (
     ExtraTreesRegressor,
@@ -22,15 +17,15 @@ from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.model_selection import KFold, train_test_split
 from xgboost import XGBRegressor
 
+from modules.preprocessing import inner_model, make_regressor, model_params
 from modules.tuning import BayesianTuner, TuneResult
 
 N_SPLITS = 5
 CV_SAMPLE = 25000
-EARLY_STOPPING_ROUNDS = 40
 
 
 def estimator_step(model: Any) -> Any:
-    return model
+    return inner_model(model)
 
 
 class RegressorBench:
@@ -51,6 +46,7 @@ class RegressorBench:
         self.evals_result: dict[str, Any] | None = None
         self.optuna_result: TuneResult | None = None
         self.hyperopt_result: TuneResult | None = None
+        self._tuned_name: str | None = None
 
     def _make_models(self) -> dict[str, Any]:
         seed = self.random_state
@@ -98,6 +94,10 @@ class RegressorBench:
             ),
         }
 
+    def _wrap(self, template: Any) -> Any:
+        model = make_regressor(template)
+        return model
+
     def build(self) -> dict[str, Any]:
         self.models = self._make_models()
         print("[RegressorBench] 5 регрессоров из ДЗ №5:")
@@ -106,6 +106,10 @@ class RegressorBench:
         print("  XGBoost          — экстремальный градиентный бустинг")
         print("  ExtraTrees       — ExtraTreesRegressor")
         print("  RandomForest     — RandomForestRegressor")
+        print(
+            "[RegressorBench] StandardScaler + log1p(Amount), "
+            "без Class в признаках"
+        )
         return self.models
 
     def cross_validate(
@@ -137,20 +141,18 @@ class RegressorBench:
             rmse_scores: list[float] = []
             print(f"[CV] {name} ...")
             for fold_i, (train_idx, val_idx) in enumerate(kf.split(x), start=1):
-                model = clone(template)
                 x_tr = x.iloc[train_idx]
                 y_tr = y.iloc[train_idx]
                 x_va = x.iloc[val_idx]
                 y_va = y.iloc[val_idx]
+                model = self._wrap(template)
                 if name in {"LightGBM", "XGBoost"}:
-                    model = self._fit_boosting(
-                        name,
-                        model,
+                    model.fit(
                         x_tr,
                         y_tr,
-                        x_va,
-                        y_va,
-                        record=False,
+                        eval_x=x_va,
+                        eval_y=y_va,
+                        boosting_name=name,
                     )
                 else:
                     model.fit(x_tr, y_tr)
@@ -190,9 +192,11 @@ class RegressorBench:
         x_val: pd.DataFrame | None = None,
         y_val: pd.Series | None = None,
     ) -> Any:
-        model = clone(self.models[name])
+        template = self.models[name]
+        model = self._wrap(template)
+        if self.best_params and name == self._tuned_name:
+            model.set_params(**model_params(self.best_params))
         print(f"[RegressorBench] Обучение: {name}")
-        # sklearn GBR на полном train слишком долгий — режу выборку.
         if name == "GradientBoosting" and len(y_train) > 50000:
             x_train, _, y_train, _ = train_test_split(
                 x_train,
@@ -200,15 +204,21 @@ class RegressorBench:
                 train_size=50000,
                 random_state=self.random_state,
             )
-            print(f"[RegressorBench] GBR train sample=50000")
+            print("[RegressorBench] GBR train sample=50000")
         if (
             name in {"LightGBM", "XGBoost"}
             and x_val is not None
             and y_val is not None
         ):
-            model = self._fit_boosting(
-                name, model, x_train, y_train, x_val, y_val
+            model.fit(
+                x_train,
+                y_train,
+                eval_x=x_val,
+                eval_y=y_val,
+                boosting_name=name,
+                record_evals=True,
             )
+            self.evals_result = model.evals_result_
         else:
             model.fit(x_train, y_train)
         self.fitted[name] = model
@@ -225,13 +235,19 @@ class RegressorBench:
         x_val: pd.DataFrame,
         y_val: pd.Series,
     ) -> dict[str, Any]:
+        self._tuned_name = name
         is_boosting = name in {"LightGBM", "XGBoost"}
         tuner = BayesianTuner(
-            make_model=lambda: clone(self.models[name]),
+            make_model=lambda: self._wrap(self.models[name]),
             fit_model=lambda model, x_tr, y_tr, x_va, y_va: (
-                self._fit_boosting(
-                    name, model, x_tr, y_tr, x_va, y_va, record=False
+                model.fit(
+                    x_tr,
+                    y_tr,
+                    eval_x=x_va,
+                    eval_y=y_va,
+                    boosting_name=name,
                 )
+                or model
             ),
             is_boosting=is_boosting,
             random_state=self.random_state,
@@ -249,49 +265,5 @@ class RegressorBench:
         )
         self.best_params = dict(winner.params)
         self.tune_source = winner.source
-        best = clone(self.models[name])
-        best.set_params(**self.best_params)
-        self.models[name] = best
         print(f"[Tuner] Итог: {self.tune_source}, params={self.best_params}")
         return self.best_params
-
-    def _fit_boosting(
-        self,
-        name: str,
-        model: Any,
-        x_train: pd.DataFrame,
-        y_train: pd.Series,
-        x_val: pd.DataFrame,
-        y_val: pd.Series,
-        *,
-        record: bool = True,
-    ) -> Any:
-        if name == "LightGBM":
-            evals: dict[str, Any] = {}
-            callbacks = [
-                early_stopping(EARLY_STOPPING_ROUNDS, verbose=False),
-                log_evaluation(0),
-                record_evaluation(evals),
-            ]
-            model.fit(
-                x_train,
-                y_train,
-                eval_X=x_val,
-                eval_y=y_val,
-                eval_metric="l2",
-                callbacks=callbacks,
-            )
-            if record:
-                self.evals_result = evals
-            return model
-
-        model.set_params(early_stopping_rounds=EARLY_STOPPING_ROUNDS)
-        model.fit(
-            x_train,
-            y_train,
-            eval_set=[(x_val, y_val)],
-            verbose=False,
-        )
-        if record and hasattr(model, "evals_result"):
-            self.evals_result = model.evals_result()
-        return model

@@ -16,21 +16,23 @@ from modules.search_space import cast_params, hyperopt_space, suggest_optuna
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
+from modules.preprocessing import model_params
+
 TUNE_SAMPLE = 25000
-TUNE_FOLDS = 3
+TUNE_FOLDS = 5
 OPTUNA_TRIALS = {
-    "RandomForest": 30,
-    "ExtraTrees": 30,
-    "GradientBoosting": 25,
-    "LightGBM": 35,
-    "XGBoost": 35,
+    "RandomForest": 45,
+    "ExtraTrees": 45,
+    "GradientBoosting": 40,
+    "LightGBM": 50,
+    "XGBoost": 50,
 }
 HYPEROPT_TRIALS = {
-    "RandomForest": 20,
-    "ExtraTrees": 20,
-    "GradientBoosting": 18,
-    "LightGBM": 25,
-    "XGBoost": 25,
+    "RandomForest": 35,
+    "ExtraTrees": 35,
+    "GradientBoosting": 30,
+    "LightGBM": 40,
+    "XGBoost": 40,
 }
 
 
@@ -87,7 +89,7 @@ class BayesianTuner:
         scores: list[float] = []
         for fold_i, (train_idx, val_idx) in enumerate(kf.split(x)):
             model = self.make_model()
-            model.set_params(**params)
+            model.set_params(**model_params(params))
             x_tr = x.iloc[train_idx]
             y_tr = y.iloc[train_idx]
             x_va = x.iloc[val_idx]
@@ -194,7 +196,7 @@ class BayesianTuner:
         scores: dict[str, float] = {}
         for result in (optuna_result, hyperopt_result):
             model = self.make_model()
-            model.set_params(**result.params)
+            model.set_params(**model_params(result.params))
             if self.is_boosting:
                 model = self.fit_model(
                     model, x_train, y_train, x_val, y_val

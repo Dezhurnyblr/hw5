@@ -23,6 +23,7 @@ from modules import (  # noqa: E402
     ModelEvaluator,
     RegressorBench,
     estimator_step,
+    make_regressor,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -51,7 +52,16 @@ def _limit_jobs(estimator: Any) -> Any:
             model.set_params(n_jobs=1)
         except ValueError:
             pass
-    return model
+    wrapped = make_regressor(model)
+    if hasattr(model, "n_estimators"):
+        try:
+            current = int(model.get_params().get("n_estimators", 80))
+            wrapped.set_params(
+                **{"estimator__n_estimators": min(current, 80)}
+            )
+        except (ValueError, TypeError):
+            pass
+    return wrapped
 
 
 def subsample_cv(
@@ -85,10 +95,12 @@ def collect_learning_curves(
             continue
         print(f"[LearningCurve] {name}")
         estimator = _limit_jobs(template)
-        if hasattr(estimator, "n_estimators"):
+        if hasattr(template, "n_estimators"):
             try:
-                current = int(estimator.get_params().get("n_estimators", 80))
-                estimator.set_params(n_estimators=min(current, 80))
+                current = int(template.get_params().get("n_estimators", 80))
+                estimator.set_params(
+                    **{"estimator__n_estimators": min(current, 80)}
+                )
             except (ValueError, TypeError):
                 pass
         sizes, train, val = learning_curve(
@@ -119,10 +131,10 @@ def collect_validation_curve(
     x_s, y_s = subsample_cv(x, y)
     kf = KFold(n_splits=3, shuffle=True, random_state=42)
     if name in {"ExtraTrees", "RandomForest", "LightGBM", "XGBoost", "GradientBoosting"}:
-        param = "n_estimators"
+        param = "estimator__n_estimators"
         grid = np.array([50, 100, 150, 200, 300])
     else:
-        param = "max_depth"
+        param = "estimator__max_depth"
         grid = np.array([2, 4, 6, 8, 10])
     estimator = _limit_jobs(model)
     print(f"[ValCurve] {name} vs {param}")
@@ -149,6 +161,10 @@ def main() -> None:
     dataset = AmountDataset(DATA)
     frame = dataset.load()
     print(frame[["Time", "Amount", "Class"]].describe().to_string())
+    print(
+        "\n[Примечание] Class не идёт в признаки — это метка мошенничества, "
+        "с Amount сильно связана (утечка). Обучаю на log1p(Amount)."
+    )
     split = dataset.prepare(frame)
     viz.plot_target_distribution(frame["Amount"])
 
